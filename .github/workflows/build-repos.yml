@@ -1,0 +1,110 @@
+name: Build & Deploy Linux Package Repositories (APT / RPM / Pacman)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'PureLuker release tag (blank = latest v* release)'
+        required: false
+        type: string
+  schedule:
+    - cron: '0 */6 * * *'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install repo metadata tools (dpkg-dev, createrepo-c, zstd)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev apt-utils createrepo-c zstd jq
+      - name: Download PureLuker release Linux packages & build APT / RPM / Pacman repos
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-}"
+          if [ -z "$TAG" ]; then
+            TAG="$(gh api repos/jiozhaoyue/PureLuker/releases --jq '[.[] | select(.tag_name | startswith("v"))][0].tag_name')"
+          fi
+          echo "Syncing PureLuker Linux packages from tag: $TAG"
+          mkdir -p /tmp/dl site/apt/pool/main site/apt/dists/stable/main/binary-amd64 site/apt/dists/stable/main/binary-arm64 site/rpm/x86_64 site/rpm/aarch64 site/arch/x86_64 site/arch/aarch64
+
+          gh release download "$TAG" --repo jiozhaoyue/PureLuker -D /tmp/dl \
+            -p '*.deb' -p '*.rpm' -p '*.pkg.tar.zst' -p 'SHA256SUMS.txt' || true
+          ls -la /tmp/dl
+
+          cp -f /tmp/dl/*.deb site/apt/pool/main/ 2>/dev/null || true
+          (
+            cd site/apt
+            dpkg-scanpackages --arch amd64 pool/main > dists/stable/main/binary-amd64/Packages || true
+            gzip -9c dists/stable/main/binary-amd64/Packages > dists/stable/main/binary-amd64/Packages.gz
+            dpkg-scanpackages --arch arm64 pool/main > dists/stable/main/binary-arm64/Packages || true
+            gzip -9c dists/stable/main/binary-arm64/Packages > dists/stable/main/binary-arm64/Packages.gz
+            apt-ftparchive \
+              -o APT::FTPArchive::Release::Origin="PureLuker" \
+              -o APT::FTPArchive::Release::Label="PureLuker" \
+              -o APT::FTPArchive::Release::Suite="stable" \
+              -o APT::FTPArchive::Release::Codename="stable" \
+              -o APT::FTPArchive::Release::Architectures="amd64 arm64" \
+              -o APT::FTPArchive::Release::Components="main" \
+              release dists/stable > dists/stable/Release
+          )
+
+          cp -f /tmp/dl/*x86_64.rpm site/rpm/x86_64/ 2>/dev/null || true
+          cp -f /tmp/dl/*aarch64.rpm site/rpm/aarch64/ 2>/dev/null || true
+          createrepo_c site/rpm/x86_64
+          createrepo_c site/rpm/aarch64
+
+          cp -f /tmp/dl/*x86_64.pkg.tar.zst site/arch/x86_64/ 2>/dev/null || true
+          cp -f /tmp/dl/*aarch64.pkg.tar.zst site/arch/aarch64/ 2>/dev/null || true
+
+          cat <<'EOF' > site/pureluker.sources
+          Types: deb
+          URIs: https://jiozhaoyue.github.io/pureluker-repo/apt
+          Suites: stable
+          Components: main
+          Trusted: yes
+          EOF
+          cat <<'EOF' > site/pureluker.repo
+          [pureluker]
+          name=PureLuker & PureTavern Repository
+          baseurl=https://jiozhaoyue.github.io/pureluker-repo/rpm/$basearch
+          enabled=1
+          gpgcheck=0
+          EOF
+          cat <<EOF > site/index.html
+          <!doctype html><meta charset="utf-8"><title>PureLuker Linux Package Repository</title>
+          <style>body{background:#111318;color:#e6edf3;font-family:system-ui,sans-serif;max-width:780px;margin:2rem auto;padding:0 1rem;line-height:1.6}code,pre{background:#1c2128;padding:.2rem .4rem;border-radius:6px}pre{padding:1rem;overflow:auto}a{color:#58a6ff}</style>
+          <h1>PureLuker &amp; PureTavern Linux Package Repository</h1>
+          <p>Synced from release <code>${TAG}</code> (AGPL-3.0-only). Source: <a href="https://github.com/jiozhaoyue/PureLuker">jiozhaoyue/PureLuker</a>.</p>
+          <h2>Debian / Ubuntu (APT)</h2>
+          <pre>sudo curl -fsSL -m 15 --speed-limit 102400 --speed-time 15 https://jiozhaoyue.github.io/pureluker-repo/pureluker.sources -o /etc/apt/sources.list.d/pureluker.sources
+          sudo apt update &amp;&amp; sudo apt install pureluker</pre>
+          <h2>Fedora / RHEL / openSUSE (DNF / Zypper)</h2>
+          <pre>sudo curl -fsSL -m 15 --speed-limit 102400 --speed-time 15 https://jiozhaoyue.github.io/pureluker-repo/pureluker.repo -o /etc/yum.repos.d/pureluker.repo
+          sudo dnf install pureluker</pre>
+          <h2>Arch / CachyOS / Manjaro</h2>
+          <p>Packages directory: <a href="./arch/x86_64/">arch/x86_64/</a> | <a href="./arch/aarch64/">arch/aarch64/</a></p>
+          EOF
+          touch site/.nojekyll
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v4

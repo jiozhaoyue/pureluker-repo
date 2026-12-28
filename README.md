@@ -1,2 +1,3 @@
-# pureluker-repo
-Static APT (Debian/Ubuntu), RPM/DNF/Zypper (Fedora/RHEL/openSUSE), and Pacman (Arch/CachyOS) package repository for PureLuker &amp; PureTavern
+# PureLuker Linux Package Repository
+
+Static APT (Debian/Ubuntu), RPM/DNF/Zypper (Fedora/RHEL/openSUSE), and Arch package repository hosted on GitHub Pages at <https://jiozhaoyue.github.io/pureluker-repo/>.
